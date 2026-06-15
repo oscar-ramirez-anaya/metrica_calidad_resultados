@@ -5,9 +5,10 @@ Generador del notebook entregable Metricas_A01795438.ipynb
 TC4034 — Analisis de Grandes Volumenes de Datos · Actividad 4
 Alumno: Oscar Alberto Ramirez Anaya (A01795438)
 
-Construye el notebook celda por celda con nbformat. Reutiliza el pipeline de
-seleccion/muestreo y los modelos (RandomForest + KMeans) de la Actividad 3 y se
-concentra en las CINCO secciones que pide la actividad 4:
+Construye el notebook celda por celda con nbformat. Va mas alla de la rubrica:
+explica el contexto academico, la estructura de los datos (diccionario), una
+exploracion visual (EDA) y, en cada modelo, un conjunto amplio de metricas con
+sus graficas. Cinco secciones obligatorias:
   1 Construccion de la muestra M
   2 Construccion Train - Test
   3 Seleccion de metricas para medir calidad de resultados
@@ -49,21 +50,57 @@ md(r"""
 > (`local[*]`). El mismo pipeline escala sin cambios a un clúster **GCP Dataproc** leyendo la base global
 > completa (12 meses, ~41M registros) desde Cloud Storage (`gs://…`), tal como se demostró en la
 > Actividad 3. Aquí el foco es la **medición de la calidad** de los modelos de aprendizaje.
+""")
 
-> **Continuidad con la Actividad 3 (Módulo previo).** Se retoma la **misma base global
-> D = NYC TLC Yellow Taxi 2024**, las mismas **variables de caracterización** (`tipo_dia` × `zona_origen`
-> × `tipo_pago`) que generan **12 estratos**, y la **estrategia de muestreo estratificado** del paso 4 de
-> esa actividad. Sobre esa base, la Actividad 4 profundiza en (3) la **selección argumentada de métricas**
-> para grandes volúmenes, (4) el **ajuste de hiperparámetros con control de sobre-ajuste** y (5) el
-> **análisis de resultados**.
+md(r"""
+## Contexto académico y del problema
 
-## Contenido
+**Materia y encuadre.** Esta actividad pertenece al curso *Análisis de Grandes Volúmenes de Datos*. El
+*Big Data* se caracteriza por las **V**: **Volumen** (millones de registros), **Velocidad** (ingesta
+continua), **Variedad** (estructurado/semiestructurado), **Veracidad** (calidad del dato) y **Valor** (el
+insight accionable). El reto de esta actividad es **medir correctamente la calidad** de modelos de
+*Machine Learning* cuando el volumen es grande y, además, las clases están **desbalanceadas** — un caso
+donde una sola métrica puede engañar.
 
-1. **Construcción de la muestra M** — muestreo estratificado proporcional, dimensionamiento de cada `M_i`.
+**Problema de investigación.** Se trabaja con los **viajes en taxi amarillo de Nueva York (NYC TLC) de
+2024**. Se plantean dos tareas complementarias sobre el mismo conjunto:
+
+1. **Supervisada (clasificación binaria):** predecir el **método de pago** de un viaje
+   (`tipo_pago` = `Tarjeta` / `NoTarjeta`) a partir de las características del viaje.
+2. **No supervisada (clustering):** **segmentar** los viajes en grupos naturales (cortos urbanos vs.
+   largos/aeroportuarios) sin usar etiqueta.
+
+**Población P y base global D.** La población **P** es el universo de viajes 2024; su materialización en
+Parquet es la **base global D**. Localmente se procesan 3 meses representativos (ene–mar 2024, ~9.5M
+registros) con un pipeline idéntico al de los 12 meses (~41M en Dataproc).
+
+**Continuidad.** Se retoman de la actividad previa las **variables de caracterización**
+(`tipo_dia × zona_origen × tipo_pago` → **12 estratos**) y la **estrategia de muestreo estratificado**;
+sobre esa base, esta actividad profundiza en **métricas, tuning y análisis**.
+""")
+
+md(r"""
+## Marco teórico: ¿por qué y cómo medir la calidad?
+
+Un modelo no se evalúa por una sola cifra. La **calidad** depende del **objetivo de negocio**, del
+**balance de clases** y del **volumen** de datos:
+
+- En **clasificación**, la **matriz de confusión** (VP, VN, FP, FN) es la base de la que se derivan
+  precisión, sensibilidad (recall), especificidad, F1, MCC y las áreas bajo curva (ROC y PR). Bajo
+  **desbalance**, la *accuracy* es engañosa y se prefieren **AUC-PR, F1 y MCC**.
+- En **clustering**, al no haber etiqueta, se usan **índices internos** de cohesión/separación:
+  Silhouette, WSSSE (codo), Davies-Bouldin y Calinski-Harabasz.
+- En **Big Data**, importa que la métrica sea **escalable**: los evaluadores de `pyspark.ml` se calculan
+  de forma **distribuida**, sin traer todo el conjunto al driver.
+
+Cada sección de este cuaderno documenta **qué se hace, por qué y cómo se interpreta**.
+
+### Contenido
+
+1. **Construcción de la muestra M** — estructura de los datos, muestreo estratificado proporcional y EDA.
 2. **Construcción Train – Test** — partición estratificada por estrato, sin fuga ni sesgo.
-3. **Selección de métricas para medir calidad de resultados** — catálogo argumentado (supervisado y no
-   supervisado) considerando *big data* y desbalance de clases.
-4. **Entrenamiento de Modelos de Aprendizaje** — RandomForest (tuning con validación cruzada) y KMeans.
+3. **Selección de métricas** — catálogo argumentado para *big data* y desbalance.
+4. **Entrenamiento de modelos** — RandomForest (tuning con validación cruzada) y KMeans, con sus métricas.
 5. **Análisis de resultados** — fortalezas y áreas de oportunidad.
 """)
 
@@ -73,14 +110,11 @@ md(r"""
 md(r"""
 ## 1 Construcción de la muestra M
 
-La **población P** son todos los viajes en taxi amarillo de Nueva York en 2024 (NYC TLC). La **base
-global D** es su materialización en Parquet; localmente se procesan 3 meses representativos
-(enero–marzo 2024) con un pipeline idéntico al de los 12 meses.
-
-A partir de D se construye la **muestra representativa M** reutilizando el particionamiento de la
-Actividad 3: tres **variables de caracterización** que generan **12 estratos disjuntos** `M_i`, y un
-**muestreo estratificado proporcional** que preserva las proporciones poblacionales. Se pone **especial
-cuidado en el número de instancias `n_i` de cada `M_i`** para no inyectar sesgo (ver §1.3).
+La **población P** son todos los viajes en taxi amarillo de NYC en 2024. La **base global D** es su
+materialización en Parquet. A partir de D se construye la **muestra representativa M** reutilizando el
+particionamiento de la Actividad 3: tres **variables de caracterización** que generan **12 estratos
+disjuntos** `M_i`, y un **muestreo estratificado proporcional** que preserva las proporciones de P. Se
+pone **especial cuidado en el número de instancias `n_i` de cada `M_i`** para no inyectar sesgo (§1.4).
 """)
 
 code(r"""
@@ -144,10 +178,61 @@ print(f"Base global D (local, 3 meses): {TOTAL:,} registros  |  {len(df.columns)
 """)
 
 md(r"""
-### 1.1 Capa Silver: filtros de calidad antes de particionar
+### 1.1 Estructura de los datos: diccionario de variables
+
+Cada registro de **D** es **un viaje** en taxi amarillo. Conocer la estructura es indispensable para
+decidir qué variables modelan, cuáles producen **fuga de datos** y cómo se construyen los estratos.
+
+| Columna | Tipo | Significado |
+|---|---|---|
+| `VendorID` | entero | Proveedor del registro (1 o 2) |
+| `tpep_pickup_datetime` | timestamp | Fecha-hora de **inicio** del viaje |
+| `tpep_dropoff_datetime` | timestamp | Fecha-hora de **fin** del viaje |
+| `passenger_count` | entero | Número de pasajeros |
+| `trip_distance` | decimal | **Distancia** del viaje (millas) |
+| `RatecodeID` | entero | Código de tarifa (1=estándar, 2=JFK, …, 99=desconocido) |
+| `store_and_fwd_flag` | texto | Registro almacenado y reenviado (Y/N) |
+| `PULocationID` | entero | **Zona TLC de origen** (recogida) |
+| `DOLocationID` | entero | Zona TLC de destino |
+| `payment_type` | entero | Método de pago (1=tarjeta, 2=efectivo, 3=sin cargo, 4=disputa…) |
+| `fare_amount` | decimal | Tarifa base medida por el taxímetro |
+| `extra` | decimal | Recargos varios (hora pico, nocturno) |
+| `mta_tax` | decimal | Impuesto MTA |
+| `tip_amount` | decimal | **Propina** (solo se registra en pagos con tarjeta) |
+| `tolls_amount` | decimal | Peajes |
+| `improvement_surcharge` | decimal | Recargo de mejora |
+| `total_amount` | decimal | **Total** cobrado al pasajero |
+| `congestion_surcharge` | decimal | Recargo por congestión |
+| `airport_fee` | decimal | Cargo de aeropuerto |
+
+**Variables derivadas que añadimos:** `tipo_dia`, `zona_origen`, `tipo_pago` (las 3 de caracterización),
+`particion_id` (clave de estrato), y para modelar: `trip_duration_min`, `pickup_hour`, `dia_semana`.
+
+> **Nota de fuga de datos (leakage).** `tip_amount` y `total_amount` delatan el método de pago (la
+> propina en efectivo no se registra), y `payment_type` **es** el origen de la etiqueta. Por eso se
+> **excluyen** de las características del modelo supervisado (ver §2).
+""")
+code(r"""
+print("Esquema físico de D:")
+df.printSchema()
+print("\nMuestra de 5 registros:")
+df.select("tpep_pickup_datetime","trip_distance","PULocationID","payment_type",
+          "fare_amount","tip_amount","total_amount").show(5, truncate=False)
+""")
+code(r"""
+# Calidad inicial: tasa de nulos por columna (top 8) — justifica la capa Silver
+print("Tasa de nulos por columna (top 8):")
+exprs = [F.round(F.mean(F.col(c).isNull().cast("double")), 4).alias(c) for c in df.columns]
+nul = df.select(exprs).toPandas().T.rename(columns={0: "tasa_nulos"})
+print(nul.sort_values("tasa_nulos", ascending=False).head(8).to_string())
+""")
+
+md(r"""
+### 1.2 Capa Silver: filtros de calidad antes de particionar
 Se aplican los filtros de calidad de la Actividad 3 para que el particionamiento opere sobre registros
-válidos (sin outliers conocidos). Esto evita que el ruido contamine los estratos y, con ello, las
-métricas posteriores.
+**válidos** (sin outliers conocidos): tarifas y distancias positivas, distancia < 200 mi, orden temporal
+correcto, código de tarifa válido, claves no nulas y año 2024. Esto evita que el ruido contamine los
+estratos y, con ello, las métricas posteriores.
 """)
 code(r"""
 df_silver = (df
@@ -164,9 +249,13 @@ print(f"Registros tras capa Silver: {N_SILVER:,}  ({(1-N_SILVER/TOTAL)*100:.2f}%
 """)
 
 md(r"""
-### 1.2 Variables de caracterización y `particion_id`
-Las tres variables derivadas (`tipo_dia`, `zona_origen`, `tipo_pago`) definen los estratos. Su producto
-cartesiano genera la clave `particion_id`. Es exactamente la lógica de la Actividad 3.
+### 1.3 Variables de caracterización y `particion_id`
+Las tres variables derivadas definen los estratos:
+- **`tipo_dia`** — *Laborable* / *Finde* (según el día de la semana).
+- **`zona_origen`** — *Manhattan* / *Aeropuerto* / *Otros* (según la zona TLC de recogida).
+- **`tipo_pago`** — *Tarjeta* / *NoTarjeta* (la **etiqueta** del problema supervisado).
+
+Su producto cartesiano genera la clave `particion_id` (hasta 2×3×2 = 12 estratos).
 """)
 code(r"""
 # Variable A: tipo de dia (dayofweek: 1=Dom, ..., 7=Sab)
@@ -196,21 +285,19 @@ df_part.select("tipo_dia","zona_origen","tipo_pago","particion_id").show(6, trun
 """)
 
 md(r"""
-### 1.3 Dimensionamiento de cada `M_i` sin inyectar sesgo
+### 1.4 Dimensionamiento de cada `M_i` sin inyectar sesgo
 
-El punto crítico de esta actividad es **cuántas instancias debe contener cada `M_i`**. Hay dos políticas
-de asignación clásicas:
+El punto crítico es **cuántas instancias debe contener cada `M_i`**. Hay dos políticas clásicas:
 
 | Política | `n_i` | Efecto |
 |---|---|---|
-| **Equitativa** (igual por estrato) | `n_i = n / k` | **Inyecta sesgo**: sobre-representa estratos raros y subrepresenta los dominantes; la distribución de M deja de parecerse a la de P. |
-| **Proporcional** (la que usamos) | `n_i = n · |P_i| / |D|` | **Preserva** las proporciones poblacionales `P(M_i) ≈ P(D_i)`; la muestra es insesgada respecto a la estructura de P. |
+| **Equitativa** (igual por estrato) | `n_i = n / k` | **Inyecta sesgo**: sobre-representa estratos raros y subrepresenta los dominantes; M deja de parecerse a P. |
+| **Proporcional** (la que usamos) | `n_i = n · |P_i| / |D|` | **Preserva** las proporciones poblacionales `P(M_i) ≈ P(D_i)`; muestra **insesgada**. |
 
-Elegimos **asignación proporcional** porque el objetivo es que **M sea representativa de P**. En la
-práctica de Spark esto se logra con `sampleBy` aplicando **la misma fracción** `f = n / |D|` a todos los
-estratos: como cada estrato se muestrea con idéntica probabilidad, el número esperado de instancias por
-estrato resulta `n_i = f · |D_i|`, es decir, proporcional por construcción y sin sesgo. Objetivo:
-**M ≈ 50,000**. La semilla fija (`seed=42`) garantiza reproducibilidad.
+Elegimos **asignación proporcional**: el objetivo es que **M sea representativa de P**. En Spark se logra
+con `sampleBy` aplicando **la misma fracción** `f = n / |D|` a todos los estratos: como cada estrato se
+muestrea con idéntica probabilidad, el número esperado por estrato resulta `n_i = f · |D_i|`, proporcional
+por construcción. Objetivo **M ≈ 50,000**; semilla fija `seed=42` para reproducibilidad.
 """)
 code(r"""
 N_OBJETIVO = 50_000
@@ -237,7 +324,7 @@ print(dim.assign(P_i=dim.P_i.round(4)).to_string(index=False))
 """)
 
 md(r"""
-### 1.4 Validación: M reproduce las proporciones de la población
+### 1.5 Validación: M reproduce las proporciones de la población
 Comparamos la distribución por estrato de **M** contra la de **D** (capa Silver). Una **desviación
 máxima pequeña** confirma que el muestreo preservó la estructura poblacional → muestra **insesgada**.
 """)
@@ -262,7 +349,8 @@ import numpy as np
 import matplotlib.pyplot as plt
 import seaborn as sns
 sns.set_theme(style="whitegrid", context="notebook")
-plt.rcParams["figure.dpi"] = 110
+plt.rcParams["figure.dpi"] = 90          # DPI moderado: gráficas nítidas y notebook ligero para GitHub
+plt.rcParams["savefig.dpi"] = 90
 TEC_BLUE = "#0054A6"; TEC_RED = "#E03E2D"
 
 comp = val.melt(id_vars="particion_id", value_vars=["P_poblacion","P_muestra"],
@@ -276,10 +364,9 @@ plt.legend(title=""); plt.tight_layout(); plt.show()
 """)
 
 md(r"""
-### 1.5 Preprocesamiento final de M (feature engineering)
+### 1.6 Preprocesamiento final de M (feature engineering)
 Sobre **M** se derivan las variables de modelado (`trip_duration_min`, `pickup_hour`, `dia_semana`), se
-imputan nulos y se refuerza el control de outliers. El resultado es la muestra **M** final que alimenta
-la partición train/test y el entrenamiento.
+imputan nulos y se refuerza el control de outliers. El resultado es la muestra **M** final.
 """)
 code(r"""
 M = (muestra_M
@@ -301,6 +388,71 @@ print(f"Muestra M preprocesada: {N_M2:,} registros")
 # Recalcular conteos por estrato sobre M final (para la particion estratificada de la seccion 2)
 conteos = {r["particion_id"]: r["count"]
            for r in M.groupBy("particion_id").count().collect()}
+M.select("trip_distance","fare_amount","trip_duration_min","pickup_hour",
+         "passenger_count").describe().show()
+""")
+
+md(r"""
+### 1.7 Exploración visual de los datos (EDA)
+Antes de modelar, exploramos la **estructura** de M: distribuciones, correlaciones, balance de la
+etiqueta y separabilidad. Esto sustenta las decisiones de modelado y la lectura posterior de métricas.
+Se grafica sobre una muestra en memoria (`pandas`) de M.
+""")
+code(r"""
+pdf = (M.select("trip_distance","fare_amount","trip_duration_min","pickup_hour",
+                "passenger_count","tolls_amount","congestion_surcharge",
+                "zona_origen","tipo_dia","tipo_pago")
+        .sample(False, min(1.0, 25000.0/N_M2), seed=42).toPandas())
+print("Filas para graficar:", len(pdf))
+pdf.head()
+""")
+code(r"""
+# (a) Distribuciones univariadas de las variables numericas clave
+fig, axes = plt.subplots(2, 2, figsize=(13, 8))
+for ax, colv, titulo in zip(
+        axes.ravel(),
+        ["trip_distance","fare_amount","trip_duration_min","pickup_hour"],
+        ["Distancia del viaje (millas)","Tarifa base (USD)","Duración (min)","Hora de recogida"]):
+    sns.histplot(pdf[colv], bins=40, kde=True, color=TEC_BLUE, ax=ax)
+    ax.set_title(titulo); ax.set_xlabel("")
+    if colv in ("trip_distance","fare_amount","trip_duration_min"):
+        ax.set_xlim(0, pdf[colv].quantile(0.99))
+fig.suptitle("Distribución de las variables numéricas (muestra M)", fontsize=13, y=1.02)
+plt.tight_layout(); plt.show()
+""")
+code(r"""
+# (b) Mapa de calor de correlaciones (Pearson) entre variables numericas
+num_eda = ["trip_distance","fare_amount","trip_duration_min","pickup_hour",
+           "passenger_count","tolls_amount","congestion_surcharge"]
+corr = pdf[num_eda].corr()
+plt.figure(figsize=(8.5, 6.5))
+sns.heatmap(corr, annot=True, fmt=".2f", cmap="vlag", center=0,
+            square=True, linewidths=.5, cbar_kws={"shrink":.8})
+plt.title("Matriz de correlaciones — variables de viaje"); plt.tight_layout(); plt.show()
+""")
+code(r"""
+# (c) Balance de la etiqueta y su relacion con la zona de origen
+fig, ax = plt.subplots(1, 2, figsize=(13, 4.8))
+sns.countplot(data=pdf, x="tipo_pago", hue="tipo_pago", palette=[TEC_BLUE, TEC_RED],
+              legend=False, ax=ax[0])
+ax[0].set_title("Balance de clases — tipo_pago"); ax[0].set_xlabel("")
+tab = pdf.groupby(["zona_origen","tipo_pago"]).size().rename("n").reset_index()
+tab["prop"] = tab["n"] / tab.groupby("zona_origen")["n"].transform("sum")
+sns.barplot(data=tab, x="zona_origen", y="prop", hue="tipo_pago",
+            palette=[TEC_BLUE, TEC_RED], ax=ax[1])
+ax[1].set_title("Proporción de pago por zona de origen"); ax[1].set_xlabel(""); ax[1].set_ylabel("prop")
+plt.tight_layout(); plt.show()
+""")
+code(r"""
+# (d) Separabilidad: tarifa vs distancia coloreada por tipo de pago
+plt.figure(figsize=(8.5, 6))
+sub = pdf[(pdf.trip_distance < pdf.trip_distance.quantile(.99)) &
+          (pdf.fare_amount  < pdf.fare_amount.quantile(.99))]
+sns.scatterplot(data=sub, x="trip_distance", y="fare_amount", hue="tipo_pago",
+                palette=[TEC_BLUE, TEC_RED], alpha=.35, s=18, edgecolor=None)
+plt.title("Tarifa vs Distancia por tipo de pago (separabilidad)")
+plt.xlabel("Distancia (millas)"); plt.ylabel("Tarifa (USD)")
+plt.tight_layout(); plt.show()
 """)
 
 # ════════════════════════════════════════════════════════════════════
@@ -318,12 +470,10 @@ Se divide cada estrato `M_i` en entrenamiento `Tr_i` y prueba `Ts_i`, garantizan
 
 **Porcentaje de división.** Se usa **70 / 30**: 70 % aporta suficientes instancias para que los modelos
 aprendan los patrones de cada estrato, y 30 % deja un conjunto de prueba lo bastante grande para que las
-métricas (especialmente las de la clase minoritaria) sean **estadísticamente estables**. Semilla fija
-`seed=42`.
+métricas (especialmente las de la clase minoritaria) sean **estadísticamente estables**. Semilla `seed=42`.
 
 **Prevención de fuga de datos (leakage).** Se **excluyen** de las características `payment_type` (origen
-directo de la etiqueta), `tip_amount` y `total_amount` (las propinas en efectivo no se registran, por lo
-que delatarían la etiqueta).
+directo de la etiqueta), `tip_amount` y `total_amount` (las propinas en efectivo no se registran).
 """)
 code(r"""
 # Distribucion de la etiqueta en M
@@ -367,6 +517,17 @@ split_tab["pct_test"] = (split_tab.Ts_i / (split_tab.Tr_i + split_tab.Ts_i)).rou
 print("\nReparto por estrato (cada Ts_i ≈ 30%):")
 print(split_tab.sort_values("Tr_i", ascending=False).to_string(index=False))
 """)
+code(r"""
+# (d) Visualizacion del reparto train/test por estrato
+plot_split = split_tab.sort_values("Tr_i", ascending=True)
+plt.figure(figsize=(11, 6))
+plt.barh(plot_split.particion_id, plot_split.Tr_i, color=TEC_BLUE, label="Tr_i (train)")
+plt.barh(plot_split.particion_id, plot_split.Ts_i, left=plot_split.Tr_i,
+         color=TEC_RED, label="Ts_i (test)")
+plt.title("Partición estratificada 70/30 por estrato (apilado)")
+plt.xlabel("Número de instancias"); plt.ylabel("particion_id")
+plt.legend(); plt.tight_layout(); plt.show()
+""")
 
 # ════════════════════════════════════════════════════════════════════
 #  3 Selección de métricas
@@ -374,17 +535,15 @@ print(split_tab.sort_values("Tr_i", ascending=False).to_string(index=False))
 md(r"""
 ## 3 Selección de métricas para medir calidad de resultados
 
-La elección de métricas debe responder a **dos condiciones del problema**:
+La elección de métricas responde a **dos condiciones del problema**:
 
-1. **Grandes volúmenes (Big Data).** Las métricas se calculan con los **evaluadores distribuidos de
-   `pyspark.ml.evaluation`**, que operan sobre el `DataFrame` completo **sin traer los datos al driver**
-   (`collect()`). Esto es lo que permite que la misma medición escale de 50 k a 41 M de registros en
-   Dataproc. Se evitan métricas que exijan materializar todo el conjunto en memoria.
+1. **Grandes volúmenes (Big Data).** Se calculan con los **evaluadores distribuidos** de
+   `pyspark.ml.evaluation`, que operan sobre el `DataFrame` completo **sin traer los datos al driver**
+   (`collect()`). Así la misma medición escala de 50 k a 41 M de registros en Dataproc.
 2. **Desbalance de clases.** La etiqueta `tipo_pago` está desbalanceada (~78 % *Tarjeta* / ~22 %
-   *NoTarjeta*). Tomamos la **clase minoritaria `NoTarjeta` como clase positiva**, porque detectar pagos
-   en efectivo es la tarea más difícil y de mayor valor. Bajo desbalance, la *accuracy* es **engañosa**
-   (un clasificador trivial "todo Tarjeta" lograría ~78 %), por lo que se priorizan métricas sensibles a
-   la clase positiva.
+   *NoTarjeta*). Tomamos la **clase minoritaria `NoTarjeta` como clase positiva** (detectar pagos en
+   efectivo es la tarea difícil y de valor). Bajo desbalance la *accuracy* es **engañosa** (un trivial
+   "todo Tarjeta" lograría ~78 %), por lo que se priorizan métricas sensibles a la clase positiva.
 
 ### 3.1 Métricas para el modelo supervisado (clasificación binaria)
 
@@ -393,9 +552,9 @@ Partiendo de la **matriz de confusión** (VP, VN, FP, FN):
 | Métrica | Fórmula | Qué mide | Por qué aquí |
 |---|---|---|---|
 | **Exactitud (Accuracy)** | (VP+VN)/N | Aciertos totales | Referencia; **engañosa** por el desbalance |
-| **Precisión** | VP/(VP+FP) | De lo predicho positivo, cuánto acierta | Costo de falsas alarmas (predecir efectivo de más) |
-| **Sensibilidad / Recall** | VP/(VP+FN) | De los positivos reales, cuántos detecta | Clave para no perder la clase minoritaria |
-| **Especificidad** | VN/(VN+FP) | Tasa de aciertos en la clase negativa | Complemento del recall |
+| **Precisión** | VP/(VP+FP) | De lo predicho positivo, cuánto acierta | Costo de falsas alarmas |
+| **Sensibilidad / Recall** | VP/(VP+FN) | De los positivos reales, cuántos detecta | No perder la clase minoritaria |
+| **Especificidad** | VN/(VN+FP) | Aciertos en la clase negativa | Complemento del recall |
 | **F1** | 2·P·R/(P+R) | Media armónica precisión/recall | Balance robusto bajo desbalance |
 | **Balanced Accuracy** | (Recall+Especificidad)/2 | Aciertos promediados por clase | Corrige el sesgo de la *accuracy* |
 | **MCC (Matthews)** | (VP·VN−FP·FN)/√(…) | Correlación binaria global | La más robusta con clases desbalanceadas |
@@ -409,15 +568,15 @@ sensibilidad de la clase minoritaria**; la *accuracy* solo se incluye como contr
 
 | Métrica | Qué mide | Implementación |
 |---|---|---|
-| **Silhouette** | Cohesión vs. separación ([-1,1], ↑ mejor) | `ClusteringEvaluator` (distribuido, escalable) |
-| **WSSSE / Inercia** + **método del codo** | Compacidad intra-clúster (↓) | `KMeansModel.summary.trainingCost` |
-| **Davies-Bouldin** | Similitud media entre clústers (↓ mejor) | cálculo con NumPy sobre subconjunto muestreado |
-| **Calinski-Harabasz** | Dispersión inter/intra (↑ mejor) | cálculo con NumPy sobre subconjunto muestreado |
+| **Silhouette** | Cohesión vs. separación ([-1,1], ↑ mejor) | `ClusteringEvaluator` (distribuido) |
+| **WSSSE / Inercia** + **codo** | Compacidad intra-clúster (↓) | `KMeansModel.summary.trainingCost` |
+| **Davies-Bouldin** | Similitud media entre clústers (↓ mejor) | NumPy sobre subconjunto muestreado |
+| **Calinski-Harabasz** | Dispersión inter/intra (↑ mejor) | NumPy sobre subconjunto muestreado |
 
-**Nota de escalabilidad.** *Silhouette* y *WSSSE* se obtienen de forma **distribuida** en Spark.
-*Davies-Bouldin* y *Calinski-Harabasz* no están en MLlib; se calculan sobre una **muestra** de los
-puntos (no toda la base) para acotar el costo en el driver — un **trade-off** consciente entre exactitud
-de la métrica y escalabilidad.
+**Nota de escalabilidad.** *Silhouette* y *WSSSE* se obtienen **distribuidamente** en Spark.
+*Davies-Bouldin* y *Calinski-Harabasz* no están en MLlib; se calculan sobre una **muestra** de los puntos
+para acotar el costo en el driver — un **trade-off** consciente entre exactitud de la métrica y
+escalabilidad.
 """)
 code(r"""
 # Aterriza el desbalance que motiva la seleccion de metricas
@@ -436,12 +595,12 @@ md(r"""
 ## 4 Entrenamiento de Modelos de Aprendizaje
 
 Se reutilizan los **mismos algoritmos** de la Actividad 3 —`RandomForestClassifier` (supervisado) y
-`KMeans` (no supervisado)— pero la estrategia de entrenamiento se **refuerza** para esta actividad:
+`KMeans` (no supervisado)— pero la estrategia de entrenamiento se **refuerza**:
 
 - **Ajuste de hiperparámetros** con `ParamGridBuilder` + **validación cruzada** (`CrossValidator`,
   3 *folds*), optimizando **AUC-PR** (la métrica más adecuada al desbalance).
 - **Control de sobre-ajuste:** se comparan las métricas en **train vs. test** (un *gap* pequeño indica
-  que el modelo generaliza), se acota `maxDepth`, y se fija la semilla para reproducibilidad.
+  buena generalización), se acota `maxDepth` y se fija la semilla.
 """)
 md(r"""
 ### 4.1 Pipeline supervisado — `RandomForestClassifier`
@@ -469,6 +628,7 @@ rf = RandomForestClassifier(labelCol="label", featuresCol="features", seed=42)
 
 pipe = Pipeline(stages=[label_idx] + cat_idx + cat_ohe + [assembler, rf])
 print("Pipeline armado:", [type(s).__name__ for s in pipe.getStages()])
+print("Características numéricas:", len(num_cols), "| categóricas (OHE):", cat_cols)
 """)
 md(r"""
 ### 4.2 Ajuste de hiperparámetros con validación cruzada
@@ -506,6 +666,16 @@ print("\nAUC-PR (validación cruzada) por combinación:")
 for params, score in sorted(metricas_cv, key=lambda x: -x[1]):
     print(f"  AUC-PR(cv)={score:.4f}  ::  {params}")
 """)
+code(r"""
+# Grafica del barrido de hiperparametros (AUC-PR de validacion cruzada)
+cv_df = pd.DataFrame([{**p, "AUC_PR_cv": s} for p, s in metricas_cv])
+piv = cv_df.pivot(index="maxDepth", columns="numTrees", values="AUC_PR_cv")
+plt.figure(figsize=(6, 4.2))
+sns.heatmap(piv, annot=True, fmt=".4f", cmap="crest",
+            cbar_kws={"label":"AUC-PR (cv)"})
+plt.title("Búsqueda de hiperparámetros (validación cruzada)")
+plt.tight_layout(); plt.show()
+""")
 md(r"""
 ### 4.3 Métricas de calidad sobre el conjunto de prueba
 Se aplica el mejor modelo y se calcula el **conjunto completo de métricas** seleccionado en §3.1. La
@@ -513,8 +683,6 @@ clase positiva es la **minoritaria `NoTarjeta`** (índice de etiqueta 1).
 """)
 code(r"""
 import math
-import numpy as np
-import pandas as pd
 
 clases = best.stages[0].labels                # orden StringIndexer: idx 0,1
 POS = clases.index("NoTarjeta")               # clase positiva (minoritaria)
@@ -561,11 +729,22 @@ print(f"\nMatriz de confusión (test): VP={m_test['VP']} VN={m_test['VN']} "
 """)
 md(r"""
 **Control de sobre-ajuste.** Un **gap train−test pequeño** en AUC/F1 indica que el modelo **generaliza**
-y no está memorizando el entrenamiento. La validación cruzada y el tope de `maxDepth` actúan como
-regularización.
+y no memoriza el entrenamiento. La validación cruzada y el tope de `maxDepth` actúan como regularización.
 """)
 code(r"""
-# (1) Matriz de confusion (test) como mapa de calor
+# (1) Comparacion train vs test de las metricas clave (gap = sobre-ajuste)
+met_keys = ["Accuracy","F1_pos","Balanced_Acc","MCC","AUC_ROC","AUC_PR","Recall_pos","Precision_pos"]
+cmp_df = pd.DataFrame({"train":[m_train[k] for k in met_keys],
+                       "test":[m_test[k] for k in met_keys]}, index=met_keys)
+cmp_long = cmp_df.reset_index().melt(id_vars="index", var_name="conjunto", value_name="valor")
+plt.figure(figsize=(11, 5))
+sns.barplot(data=cmp_long, x="index", y="valor", hue="conjunto", palette=[TEC_BLUE, TEC_RED])
+plt.title("Métricas: train vs test (un gap pequeño indica buena generalización)")
+plt.xlabel(""); plt.ylabel("valor"); plt.ylim(0, 1); plt.xticks(rotation=25)
+plt.legend(title=""); plt.tight_layout(); plt.show()
+""")
+code(r"""
+# (2) Matriz de confusion (test) como mapa de calor
 cm_pd = (pred_test.groupBy("label").pivot("prediction").count().na.fill(0)
          .orderBy("label").toPandas().set_index("label"))
 cm_pd = cm_pd.reindex(sorted(cm_pd.columns, key=lambda x: float(x)), axis=1)
@@ -577,7 +756,27 @@ plt.title("Matriz de confusión — RandomForest (test)")
 plt.xlabel("Predicho"); plt.ylabel("Real"); plt.tight_layout(); plt.show()
 """)
 code(r"""
-# (2) Curvas ROC y Precision-Recall (probabilidad de la clase positiva NoTarjeta) con numpy
+# (3) Metricas POR CLASE (precision/recall/F1 de cada clase)
+cmf = pred_test.groupBy("label","prediction").count().toPandas()
+def cnt(l,p):
+    s=cmf[(cmf.label==l)&(cmf.prediction==p)]["count"]; return int(s.iloc[0]) if len(s) else 0
+filas=[]
+for ci,cn in enumerate(clases):
+    VP=cnt(ci,ci); FP=cnt(1-ci,ci); FN=cnt(ci,1-ci)
+    pr=VP/(VP+FP) if VP+FP else 0; rc=VP/(VP+FN) if VP+FN else 0
+    f1=2*pr*rc/(pr+rc) if pr+rc else 0
+    filas += [{"clase":cn,"métrica":"Precisión","valor":pr},
+              {"clase":cn,"métrica":"Recall","valor":rc},
+              {"clase":cn,"métrica":"F1","valor":f1}]
+pc = pd.DataFrame(filas)
+plt.figure(figsize=(8.5, 4.6))
+sns.barplot(data=pc, x="métrica", y="valor", hue="clase", palette=[TEC_BLUE, TEC_RED])
+plt.title("Métricas por clase (test) — el desbalance penaliza a NoTarjeta")
+plt.ylim(0,1); plt.xlabel(""); plt.tight_layout(); plt.show()
+print(pc.pivot(index="clase", columns="métrica", values="valor").round(4).to_string())
+""")
+code(r"""
+# (4) Curvas ROC y Precision-Recall (probabilidad de la clase positiva NoTarjeta) con numpy
 src = pred_test.select("probability", "label").toPandas()
 p_pos  = src["probability"].apply(lambda v: float(v[POS])).to_numpy()
 y_true = (src["label"].to_numpy().astype(int) == POS).astype(int)
@@ -605,7 +804,29 @@ ax[1].set_xlabel("Recall"); ax[1].set_ylabel("Precisión"); ax[1].legend()
 plt.tight_layout(); plt.show()
 """)
 code(r"""
-# (3) Importancia de variables con nombres reales (metadata del vector 'features')
+# (5) Analisis de UMBRAL: como cambia precision/recall/F1 al mover el corte de decision
+ths = np.linspace(0.1, 0.9, 33)
+pr_t, rc_t, f1_t = [], [], []
+for t in ths:
+    yp = (p_pos >= t).astype(int)
+    tp = int(((yp==1)&(y_true==1)).sum()); fp = int(((yp==1)&(y_true==0)).sum())
+    fn = int(((yp==0)&(y_true==1)).sum())
+    pr = tp/(tp+fp) if tp+fp else 0.0; rc = tp/(tp+fn) if tp+fn else 0.0
+    pr_t.append(pr); rc_t.append(rc); f1_t.append(2*pr*rc/(pr+rc) if pr+rc else 0.0)
+best_t = ths[int(np.argmax(f1_t))]
+plt.figure(figsize=(8.5, 5))
+sns.lineplot(x=ths, y=pr_t, label="Precisión", color=TEC_BLUE)
+sns.lineplot(x=ths, y=rc_t, label="Recall", color=TEC_RED)
+sns.lineplot(x=ths, y=f1_t, label="F1", color="#2E8B57")
+plt.axvline(0.5, ls="--", color="gray", label="umbral 0.5 (default)")
+plt.axvline(best_t, ls=":", color="black", label=f"mejor F1 @ {best_t:.2f}")
+plt.title("Análisis de umbral — recuperar recall de la clase minoritaria")
+plt.xlabel("Umbral de decisión (P(NoTarjeta))"); plt.ylabel("valor"); plt.legend()
+plt.tight_layout(); plt.show()
+print(f"Mejor umbral por F1: {best_t:.2f}  (F1={max(f1_t):.4f})  vs  default 0.5")
+""")
+code(r"""
+# (6) Importancia de variables con nombres reales (metadata del vector 'features')
 imp = best_rf.featureImportances.toArray()
 attrs = pred_test.schema["features"].metadata["ml_attr"]["attrs"]
 nombres = [None]*len(imp)
@@ -666,7 +887,7 @@ for k in ks:
     p = mk.transform(M_feat)
     costos.append(mk.summary.trainingCost)
     sils.append(evaluator.evaluate(p))
-    # Etiquetas para DB/CH: asignacion al centro mas cercano en numpy (alineada con X, sin re-muestrear)
+    # Etiquetas para DB/CH: asignacion al centro mas cercano en numpy (alineada con X)
     centers = np.array(mk.clusterCenters())
     lab = np.argmin(((X[:, None, :] - centers[None, :, :])**2).sum(axis=2), axis=1)
     dbs.append(davies_bouldin(X, lab)); chs.append(calinski_harabasz(X, lab))
@@ -703,10 +924,13 @@ print("\nPerfil de clústers (promedios por grupo):")
          .orderBy("prediction").show())
 """)
 code(r"""
-# Visualizacion de la segmentacion
-cdf = (clusters.select("trip_distance","fare_amount","prediction")
+# Muestra de los clusters a pandas para visualizacion
+cdf = (clusters.select("trip_distance","fare_amount","trip_duration_min",
+                       "pickup_hour","passenger_count","prediction")
        .sample(False, min(1.0, 15000.0/N_M2), seed=42).toPandas())
 cdf["cluster"] = cdf["prediction"].astype(str)
+
+# (1) Dispersion tarifa vs distancia coloreada por cluster
 plt.figure(figsize=(8.5, 6))
 sub = cdf[(cdf.trip_distance < cdf.trip_distance.quantile(.99)) &
           (cdf.fare_amount  < cdf.fare_amount.quantile(.99))]
@@ -716,6 +940,30 @@ plt.title(f"Segmentación KMeans (k={K_OPT}) — Tarifa vs Distancia")
 plt.xlabel("Distancia (millas)"); plt.ylabel("Tarifa (USD)")
 plt.legend(title="clúster"); plt.tight_layout(); plt.show()
 """)
+code(r"""
+# (2) Perfil de cada cluster: heatmap de medias estandarizadas (z-score)
+perfil = cdf.groupby("prediction")[["trip_distance","fare_amount",
+            "trip_duration_min","pickup_hour","passenger_count"]].mean()
+perfil_z = (perfil - perfil.mean()) / perfil.std(ddof=0)
+plt.figure(figsize=(8.5, 1.3 + 0.6*len(perfil_z)))
+sns.heatmap(perfil_z, annot=perfil.round(1), fmt=".1f", cmap="RdBu_r", center=0,
+            linewidths=.5, cbar_kws={"label":"z-score (intensidad)"})
+plt.title("Perfil de clústers — medias por variable (anotado: valor real)")
+plt.xlabel("Variable"); plt.ylabel("clúster"); plt.tight_layout(); plt.show()
+""")
+code(r"""
+# (3) Boxplots de variables clave por cluster
+fig, axes = plt.subplots(1, 3, figsize=(14, 4.5))
+for ax, colv, titulo in zip(axes,
+        ["trip_distance","fare_amount","trip_duration_min"],
+        ["Distancia (millas)","Tarifa (USD)","Duración (min)"]):
+    d = cdf[cdf[colv] < cdf[colv].quantile(.99)]
+    sns.boxplot(data=d, x="cluster", y=colv, hue="cluster",
+                palette="Set2", legend=False, ax=ax)
+    ax.set_title(titulo); ax.set_xlabel("clúster"); ax.set_ylabel("")
+fig.suptitle("Distribución de variables por clúster", y=1.03, fontsize=13)
+plt.tight_layout(); plt.show()
+""")
 
 # ════════════════════════════════════════════════════════════════════
 #  5 Análisis de resultados
@@ -723,8 +971,8 @@ plt.legend(title="clúster"); plt.tight_layout(); plt.show()
 md(r"""
 ## 5 Análisis de resultados
 
-Esta sección consolida y reflexiona sobre las métricas obtenidas. Primero se arma un **resumen
-ejecutivo**; después se interpretan fortalezas y áreas de oportunidad.
+Esta sección consolida y reflexiona sobre las métricas obtenidas. Primero un **resumen ejecutivo**;
+después se interpretan fortalezas y áreas de oportunidad.
 """)
 code(r"""
 print("="*64)
@@ -749,20 +997,19 @@ md(r"""
   el modelo ordena bien los viajes según su probabilidad de pago en efectivo. El **AUC-PR**, muy por
   encima de la línea base (`P(NoTarjeta)≈0.22`), confirma que esa capacidad se mantiene **enfocada en la
   clase minoritaria**, que es lo que importa bajo desbalance.
-- El **gap train−test pequeño** en AUC/F1 evidencia que el modelo **generaliza** (la validación cruzada y
-  el tope de `maxDepth` controlaron el sobre-ajuste).
+- El **gap train−test pequeño** en AUC/F1 (ver gráfica de barras train vs test) evidencia que el modelo
+  **generaliza**; la validación cruzada y el tope de `maxDepth` controlaron el sobre-ajuste.
 - La **importancia de variables** es coherente con el dominio: la **tarifa**, la **distancia** y la
-  **duración**, junto con la **zona de origen** (aeropuerto), dominan la decisión —los viajes largos y
-  aeroportuarios tienden a pagarse con tarjeta—.
-- Haber **excluido `tip_amount`/`total_amount`/`payment_type`** evita la fuga de datos que volvería
-  trivial el problema; las métricas reflejan una dificultad **real**.
+  **duración**, junto con la **zona de origen** (aeropuerto), dominan la decisión.
+- Haber **excluido `tip_amount`/`total_amount`/`payment_type`** evita la fuga de datos; las métricas
+  reflejan una dificultad **real**.
 
 **Áreas de oportunidad.**
-- La **sensibilidad de la clase minoritaria (`NoTarjeta`)** es el punto débil típico: el desbalance hace
-  que el modelo favorezca la clase mayoritaria (ver matriz de confusión). Estrategias: **`weightCol`**
-  (ponderar clases), *oversampling* de la minoritaria, o **ajustar el umbral** de decisión guiándose por
-  la curva Precisión-Recall en lugar del 0.5 por defecto.
-- Probar modelos de mayor capacidad (`GBTClassifier`) o **más features** (geográficas, climáticas).
+- La **sensibilidad de la clase minoritaria (`NoTarjeta`)** es el punto débil: el desbalance hace que el
+  modelo favorezca la clase mayoritaria (ver matriz de confusión y métricas por clase). El **análisis de
+  umbral** muestra que **bajar el corte de 0.5** recupera recall a costa de precisión — un ajuste
+  accionable según el costo del negocio. Otras vías: **`weightCol`** (ponderar clases), *oversampling* de
+  la minoritaria, o modelos de mayor capacidad (`GBTClassifier`).
 - **Escala:** en la Actividad 3, al pasar a los 41 M de Dataproc el AUC subió (0.733 → 0.754); más datos
   ⇒ estimaciones más estables. La misma medición aquí escalaría sin cambios de código.
 
@@ -771,13 +1018,14 @@ md(r"""
 **Fortalezas.**
 - La triangulación **Silhouette + codo + Davies-Bouldin + Calinski-Harabasz** da una elección de **k**
   robusta (no depende de una sola métrica). El **Silhouette** alto en `k=2` indica grupos bien separados.
-- Los clústers son **interpretables**: trayectos **cortos urbanos** (poca distancia/tarifa/duración) vs.
-  **largos/aeroportuarios** (mayores) — directamente accionable para tarificación o asignación de flota.
+- Los clústers son **interpretables** (ver heatmap de perfiles y boxplots): trayectos **cortos urbanos**
+  (poca distancia/tarifa/duración) vs. **largos/aeroportuarios** (mayores) — accionable para tarificación
+  o asignación de flota.
 
 **Áreas de oportunidad.**
 - *K-Means* asume clústers esféricos; podría compararse con **`BisectingKMeans`** o **`GaussianMixture`**.
-- Las métricas no nativas (DB/CH) se calculan sobre **muestra**, no sobre toda la base: es un trade-off
-  de escalabilidad que conviene documentar al reportar resultados.
+- Las métricas no nativas (DB/CH) se calculan sobre **muestra**, no sobre toda la base: trade-off de
+  escalabilidad que conviene documentar al reportar resultados.
 
 ### 5.3 Conclusión
 
